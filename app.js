@@ -296,6 +296,10 @@ function fieldEl(f) {
     case 'select':
       control = h('select', common, f.options.map(([v, l]) => h('option', { value: v, selected: String(v) === String(f.value ?? '') }, l)));
       break;
+    case 'chips':
+      return h('fieldset', { class: 'chips full' }, h('legend', { class: 'label' }, f.label),
+        f.options.map(([v, l]) => h('label', { class: 'chip-opt' },
+          h('input', { type: 'radio', name: f.name, value: v, checked: String(v) === String(f.value ?? '') }), h('span', null, l))));
     case 'checkbox':
       return h('label', { class: `inline ${f.half ? '' : 'full'}` },
         h('input', { type: 'checkbox', class: 'check', id, name: f.name, checked: !!f.value }), f.label);
@@ -358,7 +362,34 @@ function formSheet({ title, fields, submitLabel = 'Save', onSubmit, onDelete, de
     }
   });
   openSheet(title, form);
-  form.querySelector('input:not([type=checkbox]):not([type=file]), select, textarea')?.focus();
+  form.querySelector('input:not([type=checkbox]):not([type=file]):not([type=radio]), select, textarea')?.focus();
+  return form;
+}
+
+function rateField() {
+  return { name: 'rate', label: 'Exchange rate', type: 'number', min: 0 };
+}
+
+function wireRate(t, form) {
+  const cur = form.elements.currency;
+  const rate = form.elements.rate;
+  const wrap = rate.closest('label');
+  const label = wrap.querySelector('.label');
+  const sync = () => {
+    const c = cur.value.trim().toUpperCase();
+    const foreign = /^[A-Z]{3}$/.test(c) && c !== t.homeCurrency;
+    wrap.hidden = !foreign;
+    if (!foreign) return;
+    label.textContent = `1 ${c} = ? ${t.homeCurrency}`;
+    if (!rate.dataset.touched) rate.value = t.rates[c] ?? '';
+  };
+  rate.addEventListener('input', () => { rate.dataset.touched = '1'; });
+  cur.addEventListener('input', sync);
+  sync();
+}
+
+function applyRate(t, v) {
+  if (v.currency !== t.homeCurrency && v.rate > 0) t.rates[v.currency] = v.rate;
 }
 
 async function resolvePhoto(oldId, file, remove) {
@@ -417,7 +448,8 @@ function stopForm(t, stop) {
       { name: 'place', label: 'Place', value: s.place, required: true, placeholder: 'Singapore' },
       { name: 'arrive', label: 'Arrive', type: 'date', value: s.arrive ?? (last?.depart || t.start), half: true },
       { name: 'depart', label: 'Leave', type: 'date', value: s.depart ?? '', half: true },
-      { name: 'stay', label: 'Staying at', value: s.stay, placeholder: 'Hotel, Airbnb, friend’s place…' },
+      { name: 'stay', label: 'Staying at', value: s.stay, placeholder: 'Hotel, Airbnb…', half: true },
+      { name: 'currency', label: 'Local currency', type: 'currency', value: s.currency, placeholder: 'THB', half: true },
       { name: 'notes', label: 'Notes', type: 'textarea', value: s.notes, placeholder: 'Booking refs, check-in time, things to do…' },
     ],
     onDelete: stop ? () => commit(() => {
@@ -438,21 +470,22 @@ function stopOptions(t) {
 
 function currencyGuess(t, stopId) {
   const recent = [...t.expenses, ...t.purchases].filter((x) => x.stopId === stopId && x.currency).at(-1);
-  return recent?.currency || t.homeCurrency;
+  return recent?.currency || byId(t.stops, stopId)?.currency || t.homeCurrency;
 }
 
 function expenseForm(t, exp) {
   const e = exp || {};
   const date = e.date || (tripStatus(t) === 'ongoing' ? todayISO() : t.start || todayISO());
   const stopId = e.stopId ?? stopForDate(t, date);
-  formSheet({
+  const form = formSheet({
     title: exp ? 'Edit expense' : 'Add expense',
     fields: [
       { name: 'amount', label: 'Amount', type: 'number', value: e.amount, required: true, min: 0, half: true },
       { name: 'currency', label: 'Currency', type: 'currency', value: e.currency || currencyGuess(t, stopId), required: true, half: true },
-      { name: 'note', label: 'What for', value: e.note, placeholder: 'Dinner at Locavore', required: true },
-      { name: 'category', label: 'Category', type: 'select', value: e.category || 'food', options: EXPENSE_CATS, half: true },
-      { name: 'method', label: 'Paid by', type: 'select', value: e.method || 'Card', options: METHODS.map((m) => [m, m]), half: true },
+      rateField(),
+      { name: 'category', label: 'Category', type: 'chips', value: e.category || 'food', options: EXPENSE_CATS },
+      { name: 'note', label: 'What for (optional)', value: e.note, placeholder: 'Dinner at the night market' },
+      { name: 'method', label: 'Paid by', type: 'chips', value: e.method || 'Card', options: METHODS.map((m) => [m, m]) },
       { name: 'date', label: 'Date', type: 'date', value: date, half: true },
       { name: 'stopId', label: 'Where', type: 'select', value: stopId, options: stopOptions(t), half: true },
       { name: 'photo', label: 'Receipt photo', type: 'photo', value: e.photoId },
@@ -465,19 +498,21 @@ function expenseForm(t, exp) {
       const photoId = await resolvePhoto(e.photoId, v.photo, v.photo__remove);
       const data = { amount: v.amount, currency: v.currency, note: v.note, category: v.category, method: v.method, date: v.date, stopId: v.stopId, photoId };
       commit(() => {
+        applyRate(t, v);
         if (exp) Object.assign(exp, data);
         else t.expenses.push({ id: uid(), ...data });
       });
       maybeAskRate(t, v.currency);
     },
   });
+  wireRate(t, form);
 }
 
 function purchaseForm(t, item) {
   const p = item || {};
   const date = p.date || (tripStatus(t) === 'ongoing' ? todayISO() : t.start || todayISO());
   const stopId = p.stopId ?? stopForDate(t, date);
-  formSheet({
+  const form = formSheet({
     title: item ? 'Edit purchase' : 'Bought something',
     fields: [
       { name: 'name', label: 'What', value: p.name, required: true, placeholder: 'Kopi Luwak beans' },
@@ -485,6 +520,7 @@ function purchaseForm(t, item) {
       { name: 'forWho', label: 'For', value: p.forWho, placeholder: 'Me, or a name', half: true },
       { name: 'amount', label: 'Paid (total)', type: 'number', value: p.amount, required: true, min: 0, half: true },
       { name: 'currency', label: 'Currency', type: 'currency', value: p.currency || currencyGuess(t, stopId), required: true, half: true },
+      rateField(),
       { name: 'date', label: 'Date', type: 'date', value: date, half: true },
       { name: 'stopId', label: 'Bought in', type: 'select', value: stopId, options: stopOptions(t), half: true },
       { name: 'shop', label: 'Shop', value: p.shop, placeholder: 'Ubud Art Market' },
@@ -499,12 +535,14 @@ function purchaseForm(t, item) {
       const photoId = await resolvePhoto(p.photoId, v.photo, v.photo__remove);
       const data = { name: v.name, qty: v.qty || 1, forWho: v.forWho, amount: v.amount, currency: v.currency, date: v.date, stopId: v.stopId, shop: v.shop, inBag: v.inBag, photoId };
       commit(() => {
+        applyRate(t, v);
         if (item) Object.assign(item, data);
         else t.purchases.push({ id: uid(), ...data });
       });
       maybeAskRate(t, v.currency);
     },
   });
+  wireRate(t, form);
 }
 
 function maybeAskRate(t, cur) {
@@ -641,6 +679,14 @@ function ticket(t, { compact = false, link = false } = {}) {
       h('div', { class: 'field' }, h('span', { class: 'label' }, 'Dates'), h('b', null, fmtRange(t.start, t.end))),
       h('div', { class: 'field' }, h('span', { class: 'label' }, 'Nights'), h('b', null, t.start && t.end ? nights : '—')),
       h('div', { class: 'field' }, h('span', { class: 'label' }, 'Spent'), h('b', null, money(tot.home, t.homeCurrency)))));
+}
+
+function tripHead(t) {
+  const st = tripStatus(t);
+  return h('section', { class: 'trip-head' },
+    h('span', { class: `stamp ${st}` }, STATUS_LABEL[st]),
+    h('h1', null, t.name),
+    h('div', { class: 'label' }, `${fmtRange(t.start, t.end)} · ${money(totals(t).home, t.homeCurrency)} spent`));
 }
 
 function emptyState(title, text, action) {
@@ -805,13 +851,13 @@ function packTab(t) {
     ps.packed ? h('button', { class: 'btn small quiet', onclick: () => { if (confirm('Untick everything (e.g. to repack for the trip home)?')) commit(() => t.packing.forEach((i) => { i.packed = false; })); } }, 'Untick all') : null);
 
   if (!t.packing.length) {
-    return [h('form', { class: 'quick', onsubmit: onAdd }, input, cat, h('button', { class: 'btn', type: 'submit' }, 'Add')),
+    return [h('form', { class: 'quick pack-quick', onsubmit: onAdd }, input, cat, h('button', { class: 'btn', type: 'submit' }, 'Add')),
       emptyState('Nothing to pack yet', 'Type an item above, or start from the starter list — it sizes clothes to the number of nights.', tools)];
   }
   return [
     h('div', { class: 'label' }, `${ps.packed} of ${ps.total} packed`),
     h('div', { class: 'meter' }, h('i', { style: { '--pct': `${pct}%` } })),
-    h('form', { class: 'quick', onsubmit: onAdd }, input, cat, h('button', { class: 'btn', type: 'submit' }, 'Add')),
+    h('form', { class: 'quick pack-quick', onsubmit: onAdd }, input, cat, h('button', { class: 'btn', type: 'submit' }, 'Add')),
     h('div', { class: 'filters' }, filterBtn('all', 'All'), filterBtn('todo', 'To pack'), filterBtn('packed', 'Packed'), filterBtn('consumable', 'Consumables')),
     PACK_CATS.map((c) => {
       const items = visible.filter((i) => i.category === c);
@@ -987,7 +1033,7 @@ function tripView(t, tab) {
       h('a', { class: 'back', href: '#/' }, '← All trips'),
       h('span', { class: 'spacer' }),
       h('button', { class: 'btn quiet small', onclick: () => tripForm(t) }, 'Edit')),
-    ticket(t),
+    tab === 'overview' ? ticket(t) : tripHead(t),
     h('nav', { class: 'tabs', 'aria-label': 'Trip sections' }, TABS.map(([id, label]) =>
       h('a', { href: `#/t/${t.id}/${id}`, 'aria-current': id === tab ? 'page' : null }, label, counts[id] ? h('span', { class: 'count' }, String(counts[id])) : null))),
     h('main', null, body),
@@ -1154,9 +1200,9 @@ function loadSample() {
     id: uid(), name: 'Bali & Singapore', origin: 'Bengaluru', start, end: addDays(start, 9), homeCurrency: 'INR', budget: 120000,
     rates: { IDR: 0.0053, SGD: 64 },
   });
-  const ubud = { id: uid(), place: 'Ubud', arrive: start, depart: addDays(start, 3), stay: 'Villa near Monkey Forest', notes: 'Check-in 2pm. Rice terraces at sunrise.' };
-  const semi = { id: uid(), place: 'Seminyak', arrive: addDays(start, 3), depart: addDays(start, 6), stay: 'Beach hostel', notes: '' };
-  const sg = { id: uid(), place: 'Singapore', arrive: addDays(start, 6), depart: addDays(start, 9), stay: 'Chinatown hotel', notes: 'MRT card at the airport.' };
+  const ubud = { id: uid(), place: 'Ubud', arrive: start, depart: addDays(start, 3), stay: 'Villa near Monkey Forest', currency: 'IDR', notes: 'Check-in 2pm. Rice terraces at sunrise.' };
+  const semi = { id: uid(), place: 'Seminyak', arrive: addDays(start, 3), depart: addDays(start, 6), stay: 'Beach hostel', currency: 'IDR', notes: '' };
+  const sg = { id: uid(), place: 'Singapore', arrive: addDays(start, 6), depart: addDays(start, 9), stay: 'Chinatown hotel', currency: 'SGD', notes: 'MRT card at the airport.' };
   t.stops.push(ubud, semi, sg);
   addItemsToTrip(t, starterItems(t));
   t.packing.forEach((i, n) => { i.packed = n % 5 !== 4; });
@@ -1195,6 +1241,8 @@ function render() {
     document.title = 'Satchel';
   }
   app.replaceChildren(view);
+  const activeTab = app.querySelector('.tabs [aria-current="page"]');
+  if (activeTab) activeTab.parentElement.scrollLeft = activeTab.offsetLeft - (activeTab.parentElement.clientWidth - activeTab.offsetWidth) / 2;
   if (location.hash !== lastRoute) {
     const sameTrip = route[0] === 't' && lastRoute.startsWith(`#/t/${route[1]}/`);
     if (!sameTrip) window.scrollTo(0, 0);
@@ -1206,6 +1254,8 @@ window.addEventListener('hashchange', render);
 window.addEventListener('storage', (e) => {
   if (e.key && e.key.startsWith('satchel:')) { state = store.loadState(); render(); }
 });
+
+sheet().addEventListener('click', (e) => { if (e.target === sheet()) sheet().close(); });
 
 applyTheme();
 render();

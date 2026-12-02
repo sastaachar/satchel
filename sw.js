@@ -1,4 +1,4 @@
-const VERSION = 'satchel-v1';
+const VERSION = 'satchel-v2';
 const FONT_CACHE = 'satchel-fonts';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'store.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 const FONT_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
